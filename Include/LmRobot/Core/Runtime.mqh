@@ -225,11 +225,12 @@ bool LmEntryCooldownElapsed(const datetime lastCloseTime, const datetime now,
 //+------------------------------------------------------------------+
 struct RuntimeConfig
   {
-   long                magic;
-   ENUM_LM_STRATEGY    strategy;
-   RiskConfig          risk;
-   SessionConfig       session;
-   int                 entryCooldownSeconds; // 0 = sin espera tras cierre
+   long                   magic;
+   ENUM_LM_STRATEGY       strategy;
+   ENUM_FIBONACCI_VARIANT fibonacciVariant;
+   RiskConfig             risk;
+   SessionConfig          session;
+   int                    entryCooldownSeconds; // 0 = sin espera tras cierre
   };
 
 //+------------------------------------------------------------------+
@@ -258,6 +259,9 @@ struct RuntimeResult
    double     maxAggregateVolume;
    double     maxAggregateProjectedLoss;
    double     maxAggregateProjectedLossPct;
+   double     riskPctLast;   // riesgo vivo del ultimo tick (0 = sin dato)
+   double     riskPctMin;    // minimo observado del riesgo vivo
+   double     riskPctMax;    // maximo observado del riesgo vivo
    string     lastReason;
   };
 
@@ -407,6 +411,9 @@ private:
       m_result.maxAggregateVolume = 0.0;
       m_result.maxAggregateProjectedLoss = 0.0;
       m_result.maxAggregateProjectedLossPct = 0.0;
+      m_result.riskPctLast       = 0.0;
+      m_result.riskPctMin        = 0.0;
+      m_result.riskPctMax        = 0.0;
       m_result.lastReason        = "";
 
       for(int i = 0; i < LM_MAX_ACTIVE_STRATEGIES; i++)
@@ -418,6 +425,22 @@ private:
          m_result.strategyMaxProjectedLossPct[i] = 0.0;
          m_result.strategyMaxDrawdown[i] = 0.0;
         }
+     }
+
+   //--- Registra el riesgo vivo usado para dimensionar ordenes.
+   //--- Un valor <= 0 indica que todavia no hay dato valido.
+   void RecordRiskPct(const double pct)
+     {
+      if(!MathIsValidNumber(pct) || pct <= 0.0)
+         return;
+
+      m_result.riskPctLast = pct;
+
+      if(m_result.riskPctMin <= 0.0 || pct < m_result.riskPctMin)
+         m_result.riskPctMin = pct;
+
+      if(pct > m_result.riskPctMax)
+         m_result.riskPctMax = pct;
      }
 
    //--- Copia las metricas por estrategia al resultado agregado.
@@ -687,12 +710,15 @@ private:
       bool hasLow  = m_bars.Low(2, low2);
       bool hasRsi  = m_bars.Rsi(1, rsi);
 
-      //--- Fibonacci necesita las dos barras completas para decidir.
-      if(strategy == LM_STRATEGY_FIBONACCI_FOCUS && (!hasHigh || !hasLow))
+      //--- CLASSIC necesita high[1] y low[2]; FADE solo usa cierres y RSI.
+      if(strategy == LM_STRATEGY_FIBONACCI_FOCUS &&
+         m_config.fibonacciVariant == FIBONACCI_VARIANT_CLASSIC &&
+         (!hasHigh || !hasLow))
          return(false);
 
       signal = LmEvaluateStrategy(strategy, close1, close2,
-                                  high1, low2, hasRsi, rsi);
+                                  high1, low2, hasRsi, rsi,
+                                  m_config.fibonacciVariant);
       return(true);
      }
 
@@ -923,6 +949,7 @@ public:
       m_ready    = false;
       m_config.magic    = 0;
       m_config.strategy = LM_STRATEGY_SCALPER_PRO;
+      m_config.fibonacciVariant = FIBONACCI_VARIANT_CLASSIC;
       m_config.risk     = LmDefaultRiskConfig();
       m_config.session  = LmDefaultSessionConfig();
       m_config.entryCooldownSeconds = 0;
@@ -997,6 +1024,9 @@ public:
                                                m_config.risk.volFactorMin,
                                                m_config.risk.volFactorMax,
                                                m_config.risk.autoRiskMaxPct);
+
+      //--- Telemetria: el riesgo realmente vigente en este tick.
+      RecordRiskPct(m_config.risk.riskPct);
 
       InstrumentInfo instrument = m_market.Instrument();
 
@@ -1110,6 +1140,7 @@ public:
          return(false);
 
       m_config.risk.riskPct = pct;
+      RecordRiskPct(m_config.risk.riskPct);
       return(true);
      }
 
@@ -1138,6 +1169,7 @@ public:
 
       //--- Auto -> Manual conserva el ultimo riesgo automatico.
       m_config.risk.riskMode = mode;
+      RecordRiskPct(m_config.risk.riskPct);
       return(true);
      }
 

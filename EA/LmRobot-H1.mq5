@@ -185,6 +185,7 @@ int OnInit()
    RuntimeConfig config;
    config.magic    = execution.magic;
    config.strategy = Strategy;
+   config.fibonacciVariant = FIBONACCI_VARIANT_CLASSIC; // referencia H1 sin cambios
    config.risk     = LmDefaultRiskConfig();
    config.session  = session;
    config.entryCooldownSeconds = 0; // H1: sin espera de reentrada

@@ -16,6 +16,7 @@
 //--- Mantiene la senal en M1, pero el ATR de referencia es H1 para que
 //--- el SL no se encoja con el ruido de un minuto.
 input ENUM_LM_STRATEGY Strategy = LM_STRATEGY_ALL; // Estrategia activa
+input ENUM_FIBONACCI_VARIANT FibonacciVariant = FIBONACCI_VARIANT_FADE; // Variante de la senal Fibonacci
 input int             MagicNumber = 202611040;     // Magic number de la instancia
 input int             MaxAttempts = 3;             // Intentos maximos por orden
 input int             RetryDelayMs = 250;          // Espera entre intentos (ms)
@@ -196,6 +197,7 @@ int OnInit()
    RuntimeConfig config;
    config.magic    = execution.magic;
    config.strategy = Strategy;
+   config.fibonacciVariant = FibonacciVariant;
    config.risk     = LmDefaultRiskConfig();
    config.session  = session;
    config.entryCooldownSeconds = EntryCooldownSeconds;
@@ -240,12 +242,16 @@ int OnInit()
      }
 
    InstrumentInfo instrument = g_market.Instrument();
-   PrintFormat("LmRobot-M1: runtime inicializado en %s (tf_senal=%s, estrategia=%s, digits=%d, pip=%s, valor_pip_lote=%s, cuenta=%s)",
+   PrintFormat("LmRobot-M1: runtime inicializado en %s (tf_senal=%s, estrategia=%s, fib=%s, digits=%d, pip=%s, valor_pip_lote=%s, cuenta=%s)",
                _Symbol, LmBacktestTimeframeName(signalTimeframe),
-               LmStrategyName(Strategy), instrument.digits,
+               LmStrategyName(Strategy), LmFibonacciVariantName(FibonacciVariant),
+               instrument.digits,
                DoubleToString(instrument.pipSize, instrument.digits),
                DoubleToString(instrument.pipValuePerLot, 2),
                LmAccountModeName(marginMode));
+
+   PrintFormat("LmRobot-M1: riesgo modo=%s base=%.2f%% tope_auto=%.2f%% (aplicado por canasta; ALL repite el mismo riesgo en cada estrategia)",
+               LmBacktestRiskModeName(RiskMode), RiskPct, AutoRiskMaxPct);
 
    return(INIT_SUCCEEDED);
   }

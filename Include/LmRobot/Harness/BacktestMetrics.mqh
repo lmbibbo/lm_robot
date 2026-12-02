@@ -50,6 +50,13 @@ struct BacktestSummary
    double aggregateVolumeLimit;
    double aggregateLossPctLimit;
    bool   aggregateRespected;
+   string fibonacciVariant;
+   string riskMode;
+   double riskBasePct;
+   double riskAutoMaxPct;
+   double riskPctLast;
+   double riskPctMin;
+   double riskPctMax;
   };
 
 //+------------------------------------------------------------------+
@@ -73,6 +80,18 @@ string LmStrategySlug(const ENUM_LM_STRATEGY strategy)
    string name = LmStrategyName(strategy);
    StringReplace(name, " ", "_");
    return(name);
+  }
+
+//+------------------------------------------------------------------+
+//| Nombre de la modalidad de riesgo para el CSV y el log.           |
+//| Se usa un prefijo propio para no colisionar con Dashboard.mqh.   |
+//+------------------------------------------------------------------+
+string LmBacktestRiskModeName(const ENUM_LM_RISK_MODE mode)
+  {
+   if(mode == LM_RISK_AUTO)
+      return("AUTO");
+
+   return("MANUAL");
   }
 
 //+------------------------------------------------------------------+
@@ -407,6 +426,15 @@ public:
          result.maxAggregateVolume <= config.risk.maxAggregateVolume + 1e-9 &&
          result.maxAggregateProjectedLossPct <= config.risk.maxAggregateLossPct + 1e-6;
 
+      //--- Riesgo efectivo y variante de senal realmente usados.
+      summary.fibonacciVariant = LmFibonacciVariantName(config.fibonacciVariant);
+      summary.riskMode         = LmBacktestRiskModeName(config.risk.riskMode);
+      summary.riskBasePct      = config.risk.riskBasePct;
+      summary.riskAutoMaxPct   = config.risk.autoRiskMaxPct;
+      summary.riskPctLast      = result.riskPctLast;
+      summary.riskPctMin       = result.riskPctMin;
+      summary.riskPctMax       = result.riskPctMax;
+
       double eps = 1e-9;
       summary.limitsRespected =
          result.maxOrderVolume <= config.risk.maxLotPerOrder + eps &&
@@ -475,6 +503,13 @@ public:
       FileWrite(handle, "max_aggregate_volume_limit", DoubleToString(summary.aggregateVolumeLimit, 2));
       FileWrite(handle, "max_aggregate_loss_pct_limit", DoubleToString(summary.aggregateLossPctLimit, 2));
       FileWrite(handle, "aggregate_respected", summary.aggregateRespected ? "SI" : "NO");
+      FileWrite(handle, "fibonacci_variant", summary.fibonacciVariant);
+      FileWrite(handle, "risk_mode", summary.riskMode);
+      FileWrite(handle, "risk_base_pct", DoubleToString(summary.riskBasePct, 2));
+      FileWrite(handle, "risk_auto_max_pct", DoubleToString(summary.riskAutoMaxPct, 2));
+      FileWrite(handle, "risk_pct_min", DoubleToString(summary.riskPctMin, 2));
+      FileWrite(handle, "risk_pct_max", DoubleToString(summary.riskPctMax, 2));
+      FileWrite(handle, "risk_pct_last", DoubleToString(summary.riskPctLast, 2));
 
       for(int i = 0; i < summary.strategyCount; i++)
         {
@@ -506,6 +541,15 @@ public:
                   DoubleToString(summary.maxDrawdownPct, 4),
                   summary.dailyLimitHits, summary.dailyLimitDays,
                   summary.limitsRespected ? "SI" : "NO", filename);
+
+      PrintFormat("LM_BACKTEST RISK fib_variant=%s mode=%s base_pct=%s cap_pct=%s " +
+                  "min_pct=%s max_pct=%s last_pct=%s",
+                  summary.fibonacciVariant, summary.riskMode,
+                  DoubleToString(summary.riskBasePct, 2),
+                  DoubleToString(summary.riskAutoMaxPct, 2),
+                  DoubleToString(summary.riskPctMin, 2),
+                  DoubleToString(summary.riskPctMax, 2),
+                  DoubleToString(summary.riskPctLast, 2));
 
       if(!summary.portfolio)
          return;

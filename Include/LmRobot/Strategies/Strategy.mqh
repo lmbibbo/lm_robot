@@ -101,17 +101,22 @@ long LmStrategyMagic(const long baseMagic,
 //| anterior (shift 2). Todas las estrategias comparten el mismo     |
 //| contrato: solo devuelven BUY, SELL o NONE.                       |
 //| ALL no es una senal: el runtime itera las tres por separado.     |
+//| fibonacciVariant solo aplica a FIBONACCI_FOCUS; el valor por     |
+//| defecto mantiene la regla clasica en los llamadores existentes.  |
 //+------------------------------------------------------------------+
 ENUM_SIGNAL_DIRECTION LmEvaluateStrategy(const ENUM_LM_STRATEGY strategy,
                                          const double close1, const double close2,
                                          const double high1, const double low2,
-                                         const bool hasRsi, const double rsi)
+                                         const bool hasRsi, const double rsi,
+                                         const ENUM_FIBONACCI_VARIANT fibonacciVariant =
+                                            FIBONACCI_VARIANT_CLASSIC)
   {
    if(strategy == LM_STRATEGY_SCALPER_PRO)
       return(LmScalperSignal(close2, close1));
 
    if(strategy == LM_STRATEGY_FIBONACCI_FOCUS)
-      return(LmFibonacciSignal(high1, low2, hasRsi, rsi));
+      return(LmFibonacciSignalVariant(fibonacciVariant, close1, close2,
+                                      high1, low2, hasRsi, rsi));
 
    if(strategy == LM_STRATEGY_TREND_MASTER)
       return(LmTrendMasterSignal(close2, close1, hasRsi, rsi));

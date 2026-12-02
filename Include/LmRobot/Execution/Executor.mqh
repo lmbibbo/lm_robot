@@ -71,6 +71,7 @@ struct ExecutionReport
    int                   attempts;
    int                   retcode;
    int                   modifiedCount;
+   int                   skippedCount;
    int                   failedCount;
    double                normalizedVolume;
    double                requiredMargin;
@@ -86,6 +87,7 @@ void LmResetExecutionReport(ExecutionReport &report)
    report.attempts         = 0;
    report.retcode          = 0;
    report.modifiedCount    = 0;
+   report.skippedCount     = 0;
    report.failedCount      = 0;
    report.normalizedVolume = 0.0;
    report.requiredMargin   = 0.0;
@@ -203,6 +205,42 @@ bool LmValidateStopLoss(const ENUM_ORDER_TYPE type,
      }
 
    reason = "tipo de orden no soportado";
+   return(false);
+  }
+
+//+------------------------------------------------------------------+
+//| Indica si un SL/TP actual ya coincide con el objetivo.           |
+//+------------------------------------------------------------------+
+bool LmStopsMatch(const double currentSl, const double currentTp,
+                  const double targetSl, const double targetTp,
+                  const double point)
+  {
+   double tolerance = MathMax(point * 0.5, 1e-10);
+
+   return(MathAbs(currentSl - targetSl) <= tolerance &&
+          MathAbs(currentTp - targetTp) <= tolerance);
+  }
+
+//+------------------------------------------------------------------+
+//| Clasifica el retcode: reintentar solo ayuda en fallos temporales.|
+//+------------------------------------------------------------------+
+bool LmRetcodeIsRetryable(const int retcode)
+  {
+   //--- Sin codigo del servidor el fallo fue local: puede reintentarse.
+   if(retcode <= 0)
+      return(true);
+
+   switch(retcode)
+     {
+      case TRADE_RETCODE_REQUOTE:          // 10004
+      case TRADE_RETCODE_TIMEOUT:          // 10012
+      case TRADE_RETCODE_PRICE_CHANGED:    // 10020
+      case TRADE_RETCODE_PRICE_OFF:        // 10021
+      case TRADE_RETCODE_TOO_MANY_REQUESTS:// 10024
+      case TRADE_RETCODE_CONNECTION:       // 10031
+         return(true);
+     }
+
    return(false);
   }
 
@@ -433,6 +471,10 @@ public:
          if(sent)
             break;
 
+         //--- Un rechazo del servidor no se corrige reintentando igual.
+         if(!LmRetcodeIsRetryable(retcode))
+            break;
+
          if(m_config.retryDelayMs > 0 && attempt < m_config.maxAttempts)
             Sleep(m_config.retryDelayMs);
         }
@@ -480,6 +522,14 @@ public:
             continue;
            }
 
+         //--- Ya protegida con el objetivo: no reenviar (el broker lo
+         //--- rechaza como "Invalid stops" y gasta reintentos).
+         if(LmStopsMatch(positions[i].sl, positions[i].tp, sl, tp, m_limits.point))
+           {
+            report.skippedCount++;
+            continue;
+           }
+
          bool modified = false;
          int  attempt  = 0;
          int  retcode  = 0;
@@ -495,6 +545,11 @@ public:
             report.retcode = retcode;
 
             if(modified)
+               break;
+
+            //--- Stops invalidos, mercado cerrado y similares no cambian
+            //--- entre reintentos inmediatos.
+            if(!LmRetcodeIsRetryable(retcode))
                break;
 
             if(m_config.retryDelayMs > 0 && attempt < m_config.maxAttempts)

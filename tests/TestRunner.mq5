@@ -271,25 +271,28 @@ private:
    int     m_sendCalls;
    int     m_modifyCalls;
    double  m_lastVolume;
+   int     m_failRetcode;
    ulong   m_tickets[];
    double  m_sl[];
    double  m_tp[];
 
 public:
-   CTestExecutionBackend(const bool acceptSend = true, const bool acceptModify = true)
+   CTestExecutionBackend(const bool acceptSend = true, const bool acceptModify = true,
+                         const int failRetcode = 10004)
      {
       m_acceptSend   = acceptSend;
       m_acceptModify = acceptModify;
       m_sendCalls    = 0;
       m_modifyCalls  = 0;
       m_lastVolume   = 0.0;
+      m_failRetcode  = failRetcode;
      }
 
    virtual bool Send(const OrderRequest &request, int &retcode)
      {
       m_sendCalls++;
       m_lastVolume = request.volume;
-      retcode = (m_acceptSend ? 10009 : 10004);
+      retcode = (m_acceptSend ? 10009 : m_failRetcode);
       return(m_acceptSend);
      }
 
@@ -305,7 +308,7 @@ public:
       m_tp[index]      = tp;
 
       m_modifyCalls++;
-      retcode = (m_acceptModify ? 10009 : 10004);
+      retcode = (m_acceptModify ? 10009 : m_failRetcode);
       return(m_acceptModify);
      }
 
@@ -315,6 +318,38 @@ public:
    ulong  TicketAt(const int index) { return(m_tickets[index]); }
    double SlAt(const int index)     { return(m_sl[index]); }
    double TpAt(const int index)     { return(m_tp[index]); }
+  };
+
+//+------------------------------------------------------------------+
+//| Backend que consume tiempo real: hace determinista el deadline.  |
+//+------------------------------------------------------------------+
+class CTestSlowExecutionBackend : public IExecutionBackend
+  {
+private:
+   int m_sendCalls;
+
+public:
+   CTestSlowExecutionBackend()
+     {
+      m_sendCalls = 0;
+     }
+
+   virtual bool Send(const OrderRequest &request, int &retcode)
+     {
+      m_sendCalls++;
+
+      uint start = GetTickCount();
+
+      //--- Mas que la resolucion tipica de GetTickCount (~16 ms).
+      while((int)(GetTickCount() - start) < 50)
+        {
+        }
+
+      retcode = 10004;
+      return(false);
+     }
+
+   int SendCalls() { return(m_sendCalls); }
   };
 
 //+------------------------------------------------------------------+
@@ -809,14 +844,14 @@ void TestExecutorRetryLimits()
    AssertEqualInt(report.attempts, 3, "el executor respeta el maximo de intentos");
    AssertEqualInt(alwaysRejects.SendCalls(), 3, "el backend recibe exactamente tres intentos");
 
-   CTestExecutionBackend deadlineRejects(false, true);
+   CTestSlowExecutionBackend deadlineRejects;
    CExecutor deadlineExecutor;
-   deadlineExecutor.Init(&deadlineRejects, &accounts, limits, MakeExecutionConfig(100, 10, 1));
+   deadlineExecutor.Init(&deadlineRejects, &accounts, limits, MakeExecutionConfig(100, 0, 1));
    AssertEqualInt((int)deadlineExecutor.Send(request, report),
                   (int)EXECUTION_STATUS_RETRY_EXHAUSTED,
                   "un deadline vencido corta los reintentos");
-   AssertTrue(report.attempts < 100, "el deadline limita los intentos antes del maximo");
-   AssertTrue(deadlineRejects.SendCalls() < 100, "el backend no recibe los cien intentos");
+   AssertEqualInt(report.attempts, 1, "el deadline corta antes del segundo intento");
+   AssertEqualInt(deadlineRejects.SendCalls(), 1, "el backend recibe un solo intento");
   }
 
 //+------------------------------------------------------------------+
@@ -855,6 +890,124 @@ void TestExecutorBasketProtection()
                         StringFormat("posicion %d comparte el TP", i + 1));
      }
   }
+
+//+------------------------------------------------------------------+
+//| 4.4b Una proteccion ya aplicada no se reenvia al broker.         |
+//+------------------------------------------------------------------+
+void TestExecutorSkipsAlreadyProtected()
+  {
+   BasketPosition positions[3];
+   positions[0] = MakeBasketPosition(1, 111, "TEST", POSITION_TYPE_BUY, 0.01, 1.1000,
+                                     D'2026.01.02 10:00:00');
+   positions[1] = MakeBasketPosition(2, 111, "TEST", POSITION_TYPE_BUY, 0.02, 1.0990,
+                                     D'2026.01.02 10:05:00');
+   positions[2] = MakeBasketPosition(3, 111, "TEST", POSITION_TYPE_BUY, 0.03, 1.0980,
+                                     D'2026.01.02 10:10:00');
+
+   positions[0].sl = 1.0900;
+   positions[0].tp = 1.1100;
+   positions[1].sl = 1.0900;
+   positions[1].tp = 1.1100;
+
+   SymbolLimits limits = MakeExecutionLimits();
+   CTestExecutionBackend backend(true, true);
+   CTestAccountProvider accounts(1000.0, 10.0);
+   CExecutor executor;
+   executor.Init(&backend, &accounts, limits, MakeExecutionConfig());
+
+   ExecutionReport report;
+   AssertEqualInt((int)executor.ModifyBasket(positions, 1.0900, 1.1100, report),
+                  (int)EXECUTION_STATUS_OK,
+                  "solo se modifica la posicion pendiente de proteccion");
+   AssertEqualInt(report.modifiedCount, 1, "se modifica una posicion");
+   AssertEqualInt(report.skippedCount, 2, "las dos ya protegidas se omiten");
+   AssertEqualInt(report.failedCount, 0, "omitir no cuenta como fallo");
+   AssertEqualInt(backend.ModifyCalls(), 1, "el backend no recibe las ya protegidas");
+   AssertEqualInt((int)backend.TicketAt(0), 3, "solo se envia el ticket pendiente");
+
+   //--- Una segunda pasada con todo protegido no toca el backend.
+   for(int i = 0; i < 3; i++)
+     {
+      positions[i].sl = 1.0900;
+      positions[i].tp = 1.1100;
+     }
+
+   AssertEqualInt((int)executor.ModifyBasket(positions, 1.0900, 1.1100, report),
+                  (int)EXECUTION_STATUS_OK,
+                  "repetir la proteccion no es un error");
+   AssertEqualInt(report.modifiedCount, 0, "no hay nada que modificar");
+   AssertEqualInt(report.skippedCount, 3, "las tres posiciones ya estaban protegidas");
+   AssertEqualInt(backend.ModifyCalls(), 1, "no se agregan llamadas al backend");
+
+   AssertTrue(LmStopsMatch(1.0900, 1.1100, 1.0900, 1.1100, 0.0001),
+              "stops identicos coinciden");
+   AssertTrue(LmStopsMatch(1.09004, 1.11004, 1.0900, 1.1100, 0.0001),
+              "diferencias menores a medio punto coinciden");
+   AssertTrue(!LmStopsMatch(1.0902, 1.1100, 1.0900, 1.1100, 0.0001),
+              "diferencias de dos puntos no coinciden");
+  }
+
+//+------------------------------------------------------------------+
+//| 4.4c Un retcode no reintentable corta los reintentos.            |
+//+------------------------------------------------------------------+
+void TestExecutorNonRetryableRetcode()
+  {
+   BasketPosition positions[1];
+   positions[0] = MakeBasketPosition(1, 111, "TEST", POSITION_TYPE_BUY, 0.01, 1.1000,
+                                     D'2026.01.02 10:00:00');
+
+   SymbolLimits limits = MakeExecutionLimits();
+   CTestAccountProvider accounts(1000.0, 10.0);
+
+   AssertTrue(LmRetcodeIsRetryable(TRADE_RETCODE_REQUOTE),
+              "requote es reintentable");
+   AssertTrue(LmRetcodeIsRetryable(TRADE_RETCODE_TIMEOUT),
+              "timeout es reintentable");
+   AssertTrue(!LmRetcodeIsRetryable(TRADE_RETCODE_INVALID_STOPS),
+              "stops invalidos no es reintentable");
+   AssertTrue(!LmRetcodeIsRetryable(TRADE_RETCODE_MARKET_CLOSED),
+              "mercado cerrado no es reintentable");
+   AssertTrue(!LmRetcodeIsRetryable(TRADE_RETCODE_NO_CHANGES),
+              "sin cambios no es reintentable");
+
+   CTestExecutionBackend stopsBackend(true, false, TRADE_RETCODE_INVALID_STOPS);
+   CExecutor executor;
+   executor.Init(&stopsBackend, &accounts, limits, MakeExecutionConfig());
+
+   ExecutionReport report;
+   AssertEqualInt((int)executor.ModifyBasket(positions, 1.0900, 1.1100, report),
+                  (int)EXECUTION_STATUS_RETRY_EXHAUSTED,
+                  "stops invalidos se reportan como fallo");
+   AssertEqualInt(stopsBackend.ModifyCalls(), 1,
+                  "stops invalidos no se reintentan");
+   AssertEqualInt(report.attempts, 1, "un solo intento para stops invalidos");
+   AssertEqualInt(report.retcode, TRADE_RETCODE_INVALID_STOPS,
+                  "se conserva el retcode del broker");
+
+   CTestExecutionBackend requoteBackend(true, false, TRADE_RETCODE_REQUOTE);
+   CExecutor retryExecutor;
+   retryExecutor.Init(&requoteBackend, &accounts, limits, MakeExecutionConfig());
+
+   AssertEqualInt((int)retryExecutor.ModifyBasket(positions, 1.0900, 1.1100, report),
+                  (int)EXECUTION_STATUS_RETRY_EXHAUSTED,
+                  "requote agota los reintentos");
+   AssertEqualInt(requoteBackend.ModifyCalls(), 3,
+                  "requote se reintenta hasta el maximo");
+   AssertEqualInt(report.attempts, 3, "tres intentos para requote");
+
+   //--- El envio tambien corta ante un rechazo no reintentable.
+   CTestExecutionBackend closedBackend(false, true, TRADE_RETCODE_MARKET_CLOSED);
+   CExecutor sendExecutor;
+   sendExecutor.Init(&closedBackend, &accounts, limits, MakeExecutionConfig());
+
+   OrderRequest request = MakeOrderRequest(ORDER_TYPE_BUY, 0.01, 1.1000, 1.0900);
+   AssertEqualInt((int)sendExecutor.Send(request, report),
+                  (int)EXECUTION_STATUS_RETRY_EXHAUSTED,
+                  "mercado cerrado no reintenta el envio");
+   AssertEqualInt(closedBackend.SendCalls(), 1, "un solo envio con mercado cerrado");
+   AssertEqualInt(report.attempts, 1, "un solo intento con mercado cerrado");
+  }
+
 
 //+------------------------------------------------------------------+
 //| 4.5 Verificacion de margen libre antes de enviar.                |
@@ -1286,6 +1439,53 @@ void TestFibonacciSignal()
   }
 
 //+------------------------------------------------------------------+
+//| 8.1b Variante FADE de Fibonacci: contra el extremo de RSI.       |
+//+------------------------------------------------------------------+
+void TestFibonacciFadeSignal()
+  {
+   AssertTrue(LmFibonacciVariantName(FIBONACCI_VARIANT_CLASSIC) == "CLASSIC",
+              "la variante clasica tiene nombre estable");
+   AssertTrue(LmFibonacciVariantName(FIBONACCI_VARIANT_FADE) == "FADE",
+              "la variante fade tiene nombre estable");
+
+   //--- Impulso alcista con RSI alto -> SELL.
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.1010, 1.0995, true, 60.0),
+                  (int)SIGNAL_SELL,
+                  "FADE: impulso alcista y RSI >= 60 devuelve SELL");
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.1010, 1.0995, true, 59.99),
+                  (int)SIGNAL_NONE,
+                  "FADE: RSI < 60 no habilita la venta");
+
+   //--- Impulso bajista con RSI bajo -> BUY.
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.0990, 1.1000, true, 40.0),
+                  (int)SIGNAL_BUY,
+                  "FADE: impulso bajista y RSI <= 40 devuelve BUY");
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.0990, 1.1000, true, 40.01),
+                  (int)SIGNAL_NONE,
+                  "FADE: RSI > 40 no habilita la compra");
+
+   //--- Casos degenerados.
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.1000, 1.1000, true, 60.0),
+                  (int)SIGNAL_NONE,
+                  "FADE: cierres iguales no producen senal");
+   AssertEqualInt((int)LmFibonacciFadeSignal(1.1010, 1.0995, false, 60.0),
+                  (int)SIGNAL_NONE,
+                  "FADE: sin RSI la senal es NONE");
+
+   //--- El despachador respeta la variante pedida.
+   AssertEqualInt((int)LmFibonacciSignalVariant(FIBONACCI_VARIANT_FADE,
+                                                1.0990, 1.1000, 1.1000, 1.0990,
+                                                true, 40.0),
+                  (int)SIGNAL_BUY,
+                  "el despachador FADE permite compras");
+   AssertEqualInt((int)LmFibonacciSignalVariant(FIBONACCI_VARIANT_CLASSIC,
+                                                1.0990, 1.1000, 1.1000, 1.0990,
+                                                true, 40.0),
+                  (int)SIGNAL_SELL,
+                  "el despachador CLASSIC conserva la regla MT4");
+  }
+
+//+------------------------------------------------------------------+
 //| 8.2 Senal pura de TrendMaster: SELL, BUY y NONE.                 |
 //+------------------------------------------------------------------+
 void TestTrendMasterSignal()
@@ -1578,6 +1778,15 @@ void TestAccountAndStrategySelection()
                                           1.1000, 1.0990, true, 20.0),
                   (int)SIGNAL_NONE,
                   "Fibonacci comparte el contrato y puede devolver NONE");
+   AssertEqualInt((int)LmEvaluateStrategy(LM_STRATEGY_FIBONACCI_FOCUS, 1.0990, 1.1000,
+                                          1.1000, 1.0990, true, 40.0,
+                                          FIBONACCI_VARIANT_FADE),
+                  (int)SIGNAL_BUY,
+                  "la variante FADE cambia la rama de Fibonacci");
+   AssertEqualInt((int)LmEvaluateStrategy(LM_STRATEGY_FIBONACCI_FOCUS, 1.0990, 1.1000,
+                                          1.1000, 1.0990, true, 40.0),
+                  (int)SIGNAL_SELL,
+                  "sin variante explicita Fibonacci conserva la regla clasica");
    AssertEqualInt((int)LmEvaluateStrategy(LM_STRATEGY_TREND_MASTER, 1.0990, 1.1000,
                                           1.1000, 1.0990, true, 40.0),
                   (int)SIGNAL_SELL,
@@ -1747,8 +1956,10 @@ void TestRuntimePipeline()
                         StringFormat("la posicion %d recibe el nuevo TP", i + 1));
      }
 
-   AssertTrue(runtime.ProtectionUpdates() >= 2,
-              "el paso de grid reenvia la proteccion a la canasta");
+   //--- La posicion nueva ya nace con la proteccion del grid: solo la
+   //--- preexistente necesita que se le reenvie el SL/TP.
+   AssertEqualInt(runtime.ProtectionUpdates(), 1,
+                  "el paso de grid reenvia la proteccion solo a la posicion previa");
 
    //--- El precio alcanza el TP: el broker cierra toda la canasta.
    broker.SetQuote(1.09975, 1.09977);
@@ -2963,6 +3174,14 @@ void TestRuntimeAutoRisk()
    runtime.ProcessTick(bar + 2, 10000.0, 10000.0);
    AssertEqualDouble(runtime.Config().risk.riskPct, 4.0, 1e-9,
                      "sin ATR el riesgo automatico vuelve a la base");
+
+   RuntimeResult riskResult = runtime.Result();
+   AssertEqualDouble(riskResult.riskPctMin, 2.0, 1e-9,
+                     "la telemetria registra el minimo riesgo automatico");
+   AssertEqualDouble(riskResult.riskPctMax, 6.0, 1e-9,
+                     "la telemetria registra el maximo riesgo automatico");
+   AssertEqualDouble(riskResult.riskPctLast, 4.0, 1e-9,
+                     "la telemetria registra el ultimo riesgo automatico");
   }
 
 //+------------------------------------------------------------------+
@@ -3184,6 +3403,8 @@ void RunTests()
    TestExecutorStopLossValidation();
    TestExecutorRetryLimits();
    TestExecutorBasketProtection();
+   TestExecutorSkipsAlreadyProtected();
+   TestExecutorNonRetryableRetcode();
    TestExecutorMarginCheck();
    TestRiskInitialLot();
    TestRiskProjectedLoss();
@@ -3193,6 +3414,7 @@ void RunTests()
    TestRiskManagementPriority();
    TestScalperSignal();
    TestFibonacciSignal();
+   TestFibonacciFadeSignal();
    TestTrendMasterSignal();
    TestSignalCsvExport();
    TestSignalCsvComparator();
