@@ -7,6 +7,7 @@
 #property description "Runner minimo de aserciones para los modulos de lm_robot."
 
 #include "../Include/LmRobot/Core/MarketContext.mqh"
+#include "../Include/LmRobot/Core/MarketStatus.mqh"
 #include "../Include/LmRobot/Core/BasketState.mqh"
 #include "../Include/LmRobot/Core/Account.mqh"
 #include "../Include/LmRobot/Core/Runtime.mqh"
@@ -1867,7 +1868,107 @@ void TestSessionGuard()
   }
 
 //+------------------------------------------------------------------+
-//| 7.5 Pipeline completo: apertura, grid, proteccion y cierre.      |
+//| 7.5 Estado de mercado: ventanas, permisos y lectura del simbolo. |
+//+------------------------------------------------------------------+
+void TestMarketStatus()
+  {
+   //--- Ventana diurna normal.
+   AssertTrue(LmSessionWindowContains(9 * 60, 8 * 60, 17 * 60),
+              "una ventana diurna contiene las 09:00");
+   AssertTrue(!LmSessionWindowContains(7 * 60, 8 * 60, 17 * 60),
+              "una ventana diurna no contiene las 07:00");
+   AssertTrue(!LmSessionWindowContains(17 * 60, 8 * 60, 17 * 60),
+              "una ventana diurna cierra a las 17:00");
+
+   //--- Ventana que cruza la medianoche.
+   AssertTrue(LmSessionWindowContains(23 * 60, 22 * 60, 6 * 60),
+              "la ventana nocturna abre antes de medianoche");
+   AssertTrue(LmSessionWindowContains(3 * 60, 22 * 60, 6 * 60),
+              "la ventana nocturna sigue abierta despues de medianoche");
+   AssertTrue(!LmSessionWindowContains(12 * 60, 22 * 60, 6 * 60),
+              "la ventana nocturna esta cerrada al mediodia");
+   AssertTrue(LmOvernightSessionTailContains(3 * 60, 22 * 60, 6 * 60),
+              "la cola nocturna del dia anterior sigue abierta de madrugada");
+   AssertTrue(!LmOvernightSessionTailContains(23 * 60, 22 * 60, 6 * 60),
+              "la cola nocturna no se aplica antes de que empiece la sesion");
+   AssertTrue(!LmOvernightSessionTailContains(3 * 60, 8 * 60, 17 * 60),
+              "una ventana diurna no deja cola despues de medianoche");
+
+   //--- Inicio igual al fin significa 24 horas.
+   AssertTrue(LmSessionWindowContains(0, 8 * 60, 8 * 60),
+              "inicio igual al fin cubre las 00:00");
+   AssertTrue(LmSessionWindowContains(23 * 60 + 59, 8 * 60, 8 * 60),
+              "inicio igual al fin cubre las 23:59");
+
+   //--- Sin sesiones para el dia (fin de semana o festivo).
+   int dayFrom[] = {8 * 60};
+   int dayTo[]   = {17 * 60};
+   AssertTrue(LmAnySessionWindowContains(9 * 60, dayFrom, dayTo, 1),
+              "una lista con una ventana abierta la detecta");
+
+   int emptyFrom[];
+   int emptyTo[];
+   AssertTrue(!LmAnySessionWindowContains(9 * 60, emptyFrom, emptyTo, 0),
+              "una lista sin ventanas se considera cerrada");
+
+   //--- Combinacion de conexion, permisos, modo y sesion.
+   AssertTrue(LmBrokerOpenFrom(true, true, SYMBOL_TRADE_MODE_FULL, true),
+              "conexion, permisos, modo y sesion abiertos dan mercado abierto");
+   AssertTrue(!LmBrokerOpenFrom(false, true, SYMBOL_TRADE_MODE_FULL, true),
+              "sin conexion el mercado esta cerrado");
+   AssertTrue(!LmBrokerOpenFrom(true, false, SYMBOL_TRADE_MODE_FULL, true),
+              "sin permisos de trading el mercado esta cerrado");
+   AssertTrue(!LmBrokerOpenFrom(true, true, SYMBOL_TRADE_MODE_DISABLED, true),
+              "un simbolo deshabilitado esta cerrado");
+   AssertTrue(!LmBrokerOpenFrom(true, true, SYMBOL_TRADE_MODE_CLOSEONLY, true),
+              "un simbolo de solo cierre esta cerrado");
+   AssertTrue(LmBrokerOpenFrom(true, true, SYMBOL_TRADE_MODE_LONGONLY, true),
+              "un simbolo de solo compras sigue operable");
+   AssertTrue(!LmBrokerOpenFrom(true, true, SYMBOL_TRADE_MODE_FULL, false),
+              "fuera de la sesion el mercado esta cerrado");
+
+   AssertEqualInt(LmMinuteOfDay(D'2026.01.02 09:30:00'), 570,
+                  "el minuto del dia se calcula desde la hora del servidor");
+
+   //--- Lectura real del simbolo del tester: la ventana del EA es determinista.
+   SessionConfig off = LmDefaultSessionConfig();
+   MarketStatus openStatus = LmReadMarketStatus(_Symbol, D'2026.01.02 09:30:00', off);
+   AssertTrue(!openStatus.sessionFilterEnabled,
+              "sin filtro el estado informa que la ventana esta deshabilitada");
+   AssertTrue(openStatus.eaSessionOpen,
+              "sin filtro la ventana del EA siempre esta abierta");
+   AssertEqualInt(openStatus.sessionStartHour, 0,
+                  "sin filtro la hora de inicio informada es 0");
+   AssertEqualInt(openStatus.sessionEndHour, 0,
+                  "sin filtro la hora de fin informada es 0");
+
+   if(openStatus.brokerOpen)
+     {
+      AssertTrue(openStatus.connected,
+                 "si el mercado esta abierto el terminal esta conectado");
+      AssertTrue(openStatus.tradeAllowed,
+                 "si el mercado esta abierto el trading esta permitido");
+     }
+   else
+      AssertTrue(true, "el mercado del tester puede estar cerrado");
+
+   SessionConfig day;
+   day.enabled   = true;
+   day.startHour = 8;
+   day.endHour   = 17;
+   MarketStatus closedStatus = LmReadMarketStatus(_Symbol, D'2026.01.02 18:00:00', day);
+   AssertTrue(closedStatus.sessionFilterEnabled,
+              "el estado informa que el filtro esta habilitado");
+   AssertTrue(!closedStatus.eaSessionOpen,
+              "a las 18:00 la ventana 8-17 esta cerrada");
+   AssertEqualInt(closedStatus.sessionStartHour, 8,
+                  "la hora de inicio configurada se informa");
+   AssertEqualInt(closedStatus.sessionEndHour, 17,
+                  "la hora de fin configurada se informa");
+  }
+
+//+------------------------------------------------------------------+
+//| 7.6 Pipeline completo: apertura, grid, proteccion y cierre.      |
 //+------------------------------------------------------------------+
 void TestRuntimePipeline()
   {
@@ -2523,7 +2624,7 @@ void TestDashboardFields()
                      "el panel expone el PnL del dia");
 
    string lines[];
-   AssertEqualInt(LmDashboardLines(state, "TEST5", lines), 9,
+   AssertEqualInt(LmDashboardLines(state, "TEST5", lines), 11,
                   "el panel contiene el titulo, los siete campos y el riesgo");
    AssertTrue(StringFind(lines[1], "Scalper Pro") >= 0,
               "el panel muestra la estrategia");
@@ -2540,7 +2641,11 @@ void TestDashboardFields()
    AssertTrue(StringFind(lines[7], "-50.00") >= 0,
               "el panel muestra el PnL del dia");
    AssertTrue(StringFind(lines[8], "Riesgo: 0.50%") >= 0,
-              "el panel muestra el riesgo vivo en la ultima linea");
+              "el panel muestra el riesgo vivo en la linea de riesgo");
+   AssertTrue(StringFind(lines[9], "Mercado: -") >= 0,
+              "sin estado calculado el panel muestra el mercado como desconocido");
+   AssertTrue(StringFind(lines[10], "Ventana EA: sin filtro") >= 0,
+              "sin filtro el panel informa que no hay ventana del EA");
 
    //--- La canasta se cierra y la estrategia cambia: el panel se actualiza.
    BasketPosition none[];
@@ -2664,7 +2769,72 @@ void TestDashboardDirtyFlag()
   }
 
 //+------------------------------------------------------------------+
-//| 9.3 Limpieza de objetos y comentario en la desinicializacion.    |
+//| 9.3 Estado de mercado y ventana del EA en el panel.              |
+//+------------------------------------------------------------------+
+void TestDashboardMarketStatus()
+  {
+   DashboardState state = MakeTestDashboardState();
+
+   MarketStatus status;
+   status.connected            = true;
+   status.tradeAllowed         = true;
+   status.brokerOpen           = true;
+   status.sessionFilterEnabled = true;
+   status.eaSessionOpen        = true;
+   status.sessionStartHour     = 8;
+   status.sessionEndHour       = 17;
+
+   LmSetDashboardMarketStatus(state, status);
+
+   string lines[];
+   LmDashboardLines(state, "TEST5", lines);
+   AssertTrue(StringFind(lines[9], "Mercado: Abierto") >= 0,
+              "el panel muestra el mercado abierto");
+   AssertTrue(StringFind(lines[10], "Ventana EA: Abierta (8-17)") >= 0,
+              "el panel muestra la ventana del EA abierta y su horario");
+
+   CTestDashboardRenderer renderer;
+   CDashboard dashboard;
+   AssertTrue(dashboard.Init(&renderer), "el panel de mercado se inicializa");
+   AssertTrue(dashboard.Update(state, "TEST5"),
+              "el estado con mercado abierto dibuja el panel");
+   AssertTrue(!dashboard.Update(state, "TEST5"),
+              "un estado de mercado repetido no redibuja");
+
+   //--- Un cambio solo de mercado debe forzar el redibujo.
+   status.brokerOpen = false;
+   LmSetDashboardMarketStatus(state, status);
+   AssertTrue(dashboard.Update(state, "TEST5"),
+              "un cambio solo de mercado redibuja el panel");
+
+   LmDashboardLines(state, "TEST5", lines);
+   AssertTrue(StringFind(lines[9], "Mercado: Cerrado") >= 0,
+              "el panel refleja el mercado cerrado");
+
+   //--- La ventana del EA puede cerrarse sin cambiar el mercado.
+   status.brokerOpen    = true;
+   status.eaSessionOpen = false;
+   LmSetDashboardMarketStatus(state, status);
+   AssertTrue(dashboard.Update(state, "TEST5"),
+              "un cambio solo de ventana del EA redibuja el panel");
+
+   LmDashboardLines(state, "TEST5", lines);
+   AssertTrue(StringFind(lines[10], "Ventana EA: Cerrada (8-17)") >= 0,
+              "el panel refleja la ventana del EA cerrada");
+
+   //--- Sin filtro la linea lo informa explicitamente.
+   status.sessionFilterEnabled = false;
+   status.eaSessionOpen        = true;
+   LmSetDashboardMarketStatus(state, status);
+   LmDashboardLines(state, "TEST5", lines);
+   AssertTrue(StringFind(lines[10], "Ventana EA: sin filtro") >= 0,
+              "sin filtro el panel lo informa");
+
+   dashboard.Clear();
+  }
+
+//+------------------------------------------------------------------+
+//| 9.4 Limpieza de objetos y comentario en la desinicializacion.    |
 //+------------------------------------------------------------------+
 void TestDashboardCleanup()
   {
@@ -2673,8 +2843,8 @@ void TestDashboardCleanup()
 
    Comment("LMROBOT_TEST_COMMENT");
    renderer.Render(state, "TEST5");
-   AssertEqualInt(renderer.ObjectCount(), 12,
-                  "el panel crea nueve etiquetas y tres botones");
+   AssertEqualInt(renderer.ObjectCount(), 14,
+                  "el panel crea once etiquetas y tres botones");
 
    AssertTrue(ObjectFind(0, LMROBOT_PANEL_BTN_RISK_DOWN) >= 0,
               "el panel crea el boton de bajar riesgo");
@@ -2707,10 +2877,10 @@ void TestDashboardNoObjectsPerTick()
    CChartDashboardRenderer renderer;
 
    renderer.Render(state, "TEST5");
-   AssertEqualInt(renderer.CreatedCount(), 12,
-                  "el primer render crea nueve etiquetas y tres botones");
-   AssertEqualInt(renderer.ObjectCount(), 12,
-                  "el panel queda con doce objetos");
+   AssertEqualInt(renderer.CreatedCount(), 14,
+                  "el primer render crea once etiquetas y tres botones");
+   AssertEqualInt(renderer.ObjectCount(), 14,
+                  "el panel queda con catorce objetos");
 
    //--- El boton deshabilitado usa color atenuado y el habilitado no.
    AssertTrue(ObjectGetInteger(0, LMROBOT_PANEL_BTN_RISK_DOWN,
@@ -2729,10 +2899,10 @@ void TestDashboardNoObjectsPerTick()
       renderer.Render(state, "TEST5");
      }
 
-   AssertEqualInt(renderer.CreatedCount(), 12,
+   AssertEqualInt(renderer.CreatedCount(), 14,
                   "diez ticks con cambios no crean objetos nuevos");
-   AssertEqualInt(renderer.ObjectCount(), 12,
-                  "diez ticks con cambios mantienen doce objetos");
+   AssertEqualInt(renderer.ObjectCount(), 14,
+                  "diez ticks con cambios mantienen catorce objetos");
 
    //--- Un render posterior reutiliza los botones y actualiza su estado.
    state.riskPct     = 4.5;
@@ -2741,7 +2911,7 @@ void TestDashboardNoObjectsPerTick()
    state.canIncrease = true;
    renderer.Render(state, "TEST5");
 
-   AssertEqualInt(renderer.CreatedCount(), 12,
+   AssertEqualInt(renderer.CreatedCount(), 14,
                   "el cambio de riesgo reutiliza los botones existentes");
    AssertTrue(ObjectGetInteger(0, LMROBOT_PANEL_BTN_RISK_DOWN,
                                OBJPROP_BGCOLOR) == (long)clrSlateGray,
@@ -2852,15 +3022,19 @@ void TestPortfolioDashboard()
                      "el panel conserva el PnL del dia");
 
    string lines[];
-   AssertEqualInt(LmDashboardLines(state, "TEST5", lines), 6,
-                  "portafolio de dos estrategias ocupa seis lineas");
+   AssertEqualInt(LmDashboardLines(state, "TEST5", lines), 8,
+                  "portafolio de dos estrategias ocupa ocho lineas");
    AssertTrue(StringFind(lines[5], "Riesgo: 0.50%") >= 0,
-              "el portafolio muestra el riesgo vivo al final");
+              "el portafolio muestra el riesgo vivo");
+   AssertTrue(StringFind(lines[6], "Mercado: -") >= 0,
+              "el portafolio muestra el estado de mercado una vez");
+   AssertTrue(StringFind(lines[7], "Ventana EA: sin filtro") >= 0,
+              "el portafolio muestra la ventana del EA una vez");
 
    CChartDashboardRenderer renderer;
    renderer.Render(state, "TEST5");
-   AssertEqualInt(renderer.ObjectCount(), 9,
-                  "portafolio de dos estrategias usa seis lineas y tres botones");
+   AssertEqualInt(renderer.ObjectCount(), 11,
+                  "portafolio de dos estrategias usa ocho lineas y tres botones");
    renderer.Clear();
   }
 
@@ -3421,6 +3595,7 @@ void RunTests()
    TestAccountAndStrategySelection();
    TestBarGate();
    TestSessionGuard();
+   TestMarketStatus();
    TestRuntimePipeline();
    TestEntryCooldownGate();
    TestRuntimeEntryCooldown();
@@ -3437,6 +3612,7 @@ void RunTests()
    TestDashboardRiskMode();
    TestDashboardFields();
    TestDashboardDirtyFlag();
+   TestDashboardMarketStatus();
    TestDashboardCleanup();
    TestDashboardNoObjectsPerTick();
    TestStrategyAllSelection();

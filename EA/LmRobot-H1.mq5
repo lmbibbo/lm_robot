@@ -229,6 +229,10 @@ int OnInit()
       return(INIT_FAILED);
      }
 
+   //--- 9. Refresco periodico: el estado de mercado cambia sin ticks.
+   EventSetTimer(30);
+   RefreshPanel();
+
    InstrumentInfo instrument = g_market.Instrument();
    PrintFormat("LmRobot: runtime inicializado en %s (estrategia=%s, digits=%d, pip=%s, valor_pip_lote=%s, cuenta=%s)",
                _Symbol, LmStrategyName(Strategy), instrument.digits,
@@ -245,6 +249,7 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    //--- El panel elimina sus objetos y limpia el comentario del grafico.
+   EventKillTimer();
    g_dashboard.Clear();
    g_market.ReleaseHandles();
   }
@@ -274,7 +279,19 @@ void RefreshPanel()
                                                           AccountInfoDouble(ACCOUNT_BALANCE),
                                                           AccountInfoDouble(ACCOUNT_EQUITY));
 
+   MarketStatus marketStatus = LmReadMarketStatus(_Symbol, TimeTradeServer(),
+                                                  config.session);
+   LmSetDashboardMarketStatus(panel, marketStatus);
+
    g_dashboard.Update(panel, _Symbol);
+  }
+
+//+------------------------------------------------------------------+
+//| Refresco periodico del panel cuando el mercado no genera ticks.  |
+//+------------------------------------------------------------------+
+void OnTimer()
+  {
+   RefreshPanel();
   }
 
 //+------------------------------------------------------------------+

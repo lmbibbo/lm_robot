@@ -7,6 +7,7 @@
 
 #include "../Core/BasketState.mqh"
 #include "../Core/Instrument.mqh"
+#include "../Core/MarketStatus.mqh"
 #include "../Risk/RiskPolicy.mqh"
 #include "../Risk/DailyLossGuard.mqh"
 #include "../Strategies/Strategy.mqh"
@@ -136,6 +137,12 @@ struct DashboardState
    bool                  valid;
    bool                  portfolio;
    int                   rowCount;
+   bool                  marketOpen;
+   bool                  marketStatusKnown;
+   bool                  sessionFilterEnabled;
+   bool                  eaSessionOpen;
+   int                   sessionStartHour;
+   int                   sessionEndHour;
    DashboardRow          rows[LM_MAX_ACTIVE_STRATEGIES];
    DashboardRow          aggregate;
   };
@@ -172,10 +179,29 @@ void LmResetDashboardState(DashboardState &state)
    state.valid         = false;
    state.portfolio     = false;
    state.rowCount      = 0;
+   state.marketOpen           = false;
+   state.marketStatusKnown    = false;
+   state.sessionFilterEnabled = false;
+   state.eaSessionOpen        = true;
+   state.sessionStartHour     = 0;
+   state.sessionEndHour       = 0;
    LmResetDashboardRow(state.aggregate);
 
    for(int i = 0; i < LM_MAX_ACTIVE_STRATEGIES; i++)
       LmResetDashboardRow(state.rows[i]);
+  }
+
+//+------------------------------------------------------------------+
+//| Copia el estado de mercado calculado a la proyeccion del panel.  |
+//+------------------------------------------------------------------+
+void LmSetDashboardMarketStatus(DashboardState &state, const MarketStatus &status)
+  {
+   state.marketOpen           = status.brokerOpen;
+   state.marketStatusKnown    = true;
+   state.sessionFilterEnabled = status.sessionFilterEnabled;
+   state.eaSessionOpen        = status.eaSessionOpen;
+   state.sessionStartHour     = status.sessionStartHour;
+   state.sessionEndHour       = status.sessionEndHour;
   }
 
 //+------------------------------------------------------------------+
@@ -422,6 +448,14 @@ bool LmDashboardStateEquals(const DashboardState &a, const DashboardState &b)
       a.direction != b.direction || a.digits != b.digits)
       return(false);
 
+   if(a.marketOpen != b.marketOpen ||
+      a.marketStatusKnown != b.marketStatusKnown ||
+      a.sessionFilterEnabled != b.sessionFilterEnabled ||
+      a.eaSessionOpen != b.eaSessionOpen ||
+      a.sessionStartHour != b.sessionStartHour ||
+      a.sessionEndHour != b.sessionEndHour)
+      return(false);
+
    if(a.riskInRange != b.riskInRange ||
       a.riskMode != b.riskMode ||
       a.canDecrease != b.canDecrease || a.canIncrease != b.canIncrease)
@@ -479,10 +513,37 @@ string LmDashboardRiskLine(const DashboardState &state)
   }
 
 //+------------------------------------------------------------------+
+//| Linea con el estado del mercado del broker.                      |
+//+------------------------------------------------------------------+
+string LmMarketStatusLine(const DashboardState &state)
+  {
+   if(!state.marketStatusKnown)
+      return("Mercado: -");
+
+   return(state.marketOpen ? "Mercado: Abierto" : "Mercado: Cerrado");
+  }
+
+//+------------------------------------------------------------------+
+//| Linea con la ventana horaria configurada en el EA.               |
+//+------------------------------------------------------------------+
+string LmEaSessionLine(const DashboardState &state)
+  {
+   if(!state.sessionFilterEnabled)
+      return("Ventana EA: sin filtro");
+
+   string status = (state.eaSessionOpen ? "Abierta" : "Cerrada");
+
+   return("Ventana EA: " + status + " (" +
+          IntegerToString(state.sessionStartHour) + "-" +
+          IntegerToString(state.sessionEndHour) + ")");
+  }
+
+//+------------------------------------------------------------------+
 //| Lineas del panel.                                               |
-//| Modo unico: titulo + los siete campos + riesgo (9 lineas).       |
+//| Modo unico: titulo + los siete campos + riesgo + mercado +       |
+//| ventana EA (11 lineas).                                          |
 //| Modo ALL: titulo + una fila por estrategia + agregado + PnL dia  |
-//| + riesgo (rowCount + 4 lineas).                                  |
+//| + riesgo + mercado + ventana EA (rowCount + 6 lineas).           |
 //+------------------------------------------------------------------+
 int LmDashboardLines(const DashboardState &state, const string symbol,
                      string &lines[])
@@ -491,7 +552,7 @@ int LmDashboardLines(const DashboardState &state, const string symbol,
 
    if(state.portfolio && state.rowCount > 0)
      {
-      int total = state.rowCount + 4;
+      int total = state.rowCount + 6;
       ArrayResize(lines, total);
 
       lines[0] = "LmRobot " + symbol;
@@ -507,11 +568,13 @@ int LmDashboardLines(const DashboardState &state, const string symbol,
                                   " | Pres " + DoubleToString(state.aggregate.budgetUsedPct, 1) + "%";
       lines[2 + state.rowCount] = "PnL del dia: " + DoubleToString(state.dailyPnl, 2);
       lines[3 + state.rowCount] = LmDashboardRiskLine(state);
+      lines[4 + state.rowCount] = LmMarketStatusLine(state);
+      lines[5 + state.rowCount] = LmEaSessionLine(state);
 
       return(ArraySize(lines));
      }
 
-   ArrayResize(lines, 9);
+   ArrayResize(lines, 11);
 
    lines[0] = "LmRobot " + symbol;
    lines[1] = "Estrategia: " + LmStrategyName(state.strategy);
@@ -526,6 +589,8 @@ int LmDashboardLines(const DashboardState &state, const string symbol,
    lines[6] = "Presupuesto usado: " + DoubleToString(state.budgetUsedPct, 1) + "%";
    lines[7] = "PnL del dia: " + DoubleToString(state.dailyPnl, 2);
    lines[8] = LmDashboardRiskLine(state);
+   lines[9] = LmMarketStatusLine(state);
+   lines[10] = LmEaSessionLine(state);
 
    return(ArraySize(lines));
   }

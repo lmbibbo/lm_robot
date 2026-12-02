@@ -103,7 +103,7 @@ registra en el log de Expertos.
 ## Panel de estado
 
 El panel se dibuja en la esquina superior izquierda del gráfico. Muestra los
-siete campos de la canasta y una línea adicional con el riesgo vivo:
+siete campos de la canasta, el riesgo vivo y dos líneas de contexto:
 
 | Campo | Interpretación |
 |---|---|
@@ -115,6 +115,12 @@ siete campos de la canasta y una línea adicional con el riesgo vivo:
 | **Presupuesto usado** | Porcentaje del presupuesto `MaxBasketLossPct` consumido por la pérdida proyectada de la canasta al stop loss. `0.0%` sin canasta. |
 | **PnL del día** | Diferencia entre la equidad actual y la equidad registrada al inicio del día del servidor. Incluye resultado flotante. |
 | **Riesgo** | Riesgo vivo usado para dimensionar, con dos decimales y la modalidad entre paréntesis: `(manual)` o `(auto)`. En `Manual` es el valor de `RiskPct` ajustado con los botones; en `Auto` se recalcula en cada tick desde la base y el ATR, acotado a 0.5–`AutoRiskMaxPct`. |
+| **Mercado** | `Mercado: Abierto` o `Mercado: Cerrado`. Combina la conexión del terminal, los permisos de trading, el modo del símbolo y su horario de sesión. Si el bróker no publica sesiones, el modo de trading decide. `Mercado: -` solo aparece antes del primer refresco. |
+| **Ventana EA** | `Ventana EA: Abierta (8-17)`, `Ventana EA: Cerrada (8-17)` o `Ventana EA: sin filtro`. Refleja `UseSessionFilter` y las horas configuradas con la misma regla que bloquea las entradas; nunca bloquea la gestión de posiciones abiertas. |
+
+En modo `Strategy=ALL` las filas de estrategia y el agregado se muestran arriba;
+las líneas de riesgo, mercado y ventana del EA aparecen una sola vez para la
+instancia, no repetidas por estrategia.
 
 Debajo de la última línea aparecen tres botones:
 
@@ -141,10 +147,14 @@ Debajo de la última línea aparecen tres botones:
   `Auto`.
 
 El panel es una proyección del estado del motor: no recalcula indicadores ni crea
-objetos en cada tick. Un *dirty flag* compara los valores, incluidos el riesgo y la
-modalidad, y solo redibuja cuando cambia alguno. Por eso un tick sin cambios no produce
-redibujos, y el PnL del día puede actualizarse con más frecuencia que el resto
-cuando hay posiciones abiertas.
+objetos en cada tick. Un *dirty flag* compara los valores, incluidos el riesgo, la
+modalidad, el estado de mercado y la ventana del EA, y solo redibuja cuando cambia
+alguno. Por eso un tick sin cambios no produce redibujos, y el PnL del día puede
+actualizarse con más frecuencia que el resto cuando hay posiciones abiertas.
+
+El estado de mercado se refresca también con un timer de 30 segundos, porque al
+cerrar la sesión dejan de llegar ticks. Ese refresco no ejecuta lógica de trading:
+solo vuelve a construir el panel y el *dirty flag* decide si hay que redibujar.
 
 Al retirar el EA del gráfico, `OnDeinit` elimina todos los objetos del panel y
 deja el comentario del gráfico limpio.
@@ -172,5 +182,9 @@ Las pruebas de `tests/TestRunner.mq5` cubren el panel:
 - en automático los botones `-`/`+` quedan atenuados y no ajustan el riesgo;
 - los tres botones se reutilizan entre renders y se atenúan según corresponda;
 - diez ticks sin cambios no incrementan el contador de redibujos;
+- el panel muestra `Mercado: Abierto`/`Mercado: Cerrado` y la ventana del EA
+  abierta, cerrada o sin filtro, y redibuja cuando cambia solo el estado;
+- las ventanas de sesión normales, nocturnas y sin sesiones se resuelven con la
+  misma regla que el filtro de entradas;
 - la limpieza elimina todos los objetos del EA, incluidos los tres botones, y deja
   el comentario vacío.
